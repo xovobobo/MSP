@@ -20,6 +20,8 @@ bool MSPCommunicator::start() {
     if (running)
         return true;
 
+    readState = ReadState::WAIT_FIRST_BYTE;
+    readedIdx = 0;
     running = true;
 
     readThread = std::thread(&MSPCommunicator::readLoop, this);
@@ -84,20 +86,18 @@ void MSPCommunicator::readLoop() {
 
         connection_lost = false;
 
+        if (!iface->waitReadable(20) || !running) continue;
+        size_t count = 0;
         {
             std::unique_lock<std::mutex> lock(ifaceMutex);
-            size_t available = iface->available();
-            if (available > 0) {
-                if (iface->read(&tcp_buffer[0], available) == available) {
-                    for (size_t i = 0; i < available; i++) {
-                        processMspData(tcp_buffer[i]);
-                    }
-                }
-            } else {
-                lock.unlock();
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            }
+            if (iface->isConnected()) count = iface->read(tcp_buffer, sizeof(tcp_buffer));
         }
+        if (count == 0) {
+            readState = ReadState::WAIT_FIRST_BYTE;
+            readedIdx = 0;
+        }
+        // Parse outside ifaceMutex so response callbacks don't delay writes.
+        for (size_t i = 0; i < count; ++i) processMspData(tcp_buffer[i]);
     }
 }
 
