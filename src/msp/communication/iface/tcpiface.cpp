@@ -7,6 +7,9 @@
 #include <cstddef>
 #include <iostream>
 #include <mutex>
+#ifndef _WIN32
+#include <poll.h>
+#endif
 
 TcpIface::TcpIface() : AbsIface(), socket(io_context), connectedState(false) {}
 
@@ -20,7 +23,9 @@ bool TcpIface::connect() {
     }
 
     try {
-        socket.connect(ip::tcp::endpoint(boost::asio::ip::address::from_string(msp_ip),msp_port));
+        socket.connect(ip::tcp::endpoint(boost::asio::ip::make_address(msp_ip),msp_port));
+        socket.set_option(ip::tcp::no_delay(true));
+        ++connection_generation;
         connectedState = true;
     } catch (boost::system::system_error &e) {
         // printf("Connection failed (Boost error) : %s\n", e.what());
@@ -57,16 +62,43 @@ size_t TcpIface::available() {
     }
 }
 
+bool TcpIface::waitReadable(uint32_t timeout_ms) {
+    ip::tcp::socket::native_handle_type descriptor;
+    {
+        std::lock_guard<std::mutex> lock(readWriteMutex);
+        if (!isConnected() || !socket.is_open()) return false;
+        descriptor = socket.native_handle();
+        readable_generation = connection_generation;
+    }
+    // The writer must remain free to send the request that produces this reply.
+    // A bounded wait also lets the reader stop when the peer is silent.
+#ifdef _WIN32
+    WSAPOLLFD event{descriptor, POLLRDNORM, 0};
+    return WSAPoll(&event, 1, static_cast<int>(timeout_ms)) > 0;
+#else
+    pollfd event{descriptor, POLLIN, 0};
+    return ::poll(&event, 1, static_cast<int>(timeout_ms)) > 0;
+#endif
+}
+
 size_t TcpIface::read(char *buffer, size_t max_length) {
     std::lock_guard<std::mutex> lock(readWriteMutex);
     if (!isConnected())
         return 0;
+    // A writer may have reconnected while readiness was being awaited.
+    const auto expected_generation = readable_generation;
+    readable_generation = 0;
+    if (expected_generation != 0 && expected_generation != connection_generation) return 0;
 
     try {
         size_t bytes_read = socket.read_some(boost::asio::buffer(buffer, max_length));
         return bytes_read;
     } catch (...) {
-
+        // EOF/reset must leave the reconnect path available, rather than spin
+        // forever on the readiness event of a closed peer.
+        boost::system::error_code ignored;
+        socket.close(ignored);
+        connectedState = false;
         return 0;
     }
     return 0;

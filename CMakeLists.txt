@@ -36,12 +36,13 @@ add_library(MSPCommunication
     )
 
 target_link_libraries(MSPCommunication
-    PRIVATE
-        ${Boost_SYSTEM_LIBRARY}
+    PUBLIC
+        Boost::system
         MSPMessages
 )
 
 
+if(PROJECT_IS_TOP_LEVEL)
 add_executable(test_tcp src/msp/test/test_tcp.cpp)
 target_link_libraries(test_tcp
     MSPCommunication
@@ -55,3 +56,4 @@ target_link_libraries(test_tcp_th
     MSPMessages
     ${Boost_SYSTEM_LIBRARY}
 )
+endif()
